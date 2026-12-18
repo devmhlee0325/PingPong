@@ -30,6 +30,7 @@ let state = 'menu' // 'menu' | 'play' | 'over'
 let mode = 1 // 인원
 let model = null, camTried = false, camOn = false
 let lastVideoTime = -1, lastSeen = 0
+let heads = [] // 화면에 보이는 사람들의 머리 (루돌프 뿔을 그릴 자리)
 let bricks, score, lives, players, pw, ball, launchAt
 let server // 공을 띄우는 사람
 const keys = {}
@@ -93,6 +94,7 @@ function track(now) {
   lastVideoTime = video.currentTime
   const people = model.detectForVideo(video, now).landmarks
   for (const p of players) p.hand = null
+  heads = []
   if (!people.length) return
   if (people.length >= players.length) lastSeen = now
 
@@ -100,6 +102,12 @@ function track(now) {
   const s = Math.max(W / video.videoWidth, H / video.videoHeight)
   const sx = x => W / 2 + (0.5 - x) * video.videoWidth * s
   const sy = y => H / 2 + (y - 0.5) * video.videoHeight * s
+
+  // 양쪽 귀(7, 8)로 머리 위치, 크기, 기울기를 구함
+  heads = people.map(lm => {
+    const ax = sx(lm[7].x), ay = sy(lm[7].y), bx = sx(lm[8].x), by = sy(lm[8].y)
+    return { x: (ax + bx) / 2, y: (ay + by) / 2, size: Math.hypot(bx - ax, by - ay), tilt: Math.atan2(by - ay, bx - ax) }
+  })
   const follow = (p, lm) => {
     // 더 높이 든 손을 따라감. 두 손 높이가 비슷할 때 왔다 갔다 하지 않도록 여유를 둠
     const other = p.wrist === 15 ? 16 : 15
@@ -251,6 +259,33 @@ function drawBrick(b) {
   ctx.fillRect(b.x, b.y + BRICK_H / 2 - 2, BRICK_W, 4)
 }
 
+// 머리 위 루돌프 뿔. 귀 사이 거리를 1로 놓고 그림
+function drawAntlers(h) {
+  ctx.save()
+  ctx.translate(h.x, h.y)
+  ctx.rotate(h.tilt)
+  ctx.scale(h.size, h.size)
+  ctx.translate(0, -0.75) // 귀 높이에서 정수리 쪽으로
+  ctx.scale(1.7, 1.7) // 뿔을 머리보다 크게
+  ctx.lineCap = 'round'
+  ctx.lineJoin = 'round'
+  for (const [color, width] of [['#4a2c12', 0.2], ['#a8703a', 0.12]]) {
+    ctx.strokeStyle = color
+    ctx.lineWidth = width
+    for (const side of [1, -1]) {
+      ctx.beginPath()
+      ctx.moveTo(side * 0.25, 0)
+      ctx.quadraticCurveTo(side * 0.3, -0.5, side * 0.6, -0.9) // 큰 가지
+      ctx.moveTo(side * 0.32, -0.38)
+      ctx.lineTo(side * 0.1, -0.65) // 안쪽 가지
+      ctx.moveTo(side * 0.45, -0.68)
+      ctx.lineTo(side * 0.8, -0.72) // 바깥 가지
+      ctx.stroke()
+    }
+  }
+  ctx.restore()
+}
+
 // 지팡이 사탕 무늬 막대
 function drawPaddle(p) {
   const x = p.x - pw / 2
@@ -300,6 +335,7 @@ function label(text, x, y, color = '#fff') {
 function draw(now) {
   drawBackground(now)
   bricks.forEach(drawBrick)
+  heads.forEach(drawAntlers)
   players.forEach(drawPaddle)
 
   // 눈덩이 공

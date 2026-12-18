@@ -26,17 +26,66 @@ body {
 #overlay {
   position: absolute;
   inset: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 16px;
+  display: grid;
+  place-items: center;
   padding: 24px;
+  overflow: auto;
   text-align: center;
   background: rgba(10, 26, 63, 0.78);
 }
 
-#overlay[hidden] { display: none; }
+.screen {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+}
+
+[hidden] { display: none !important; }
+
+#cards {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 16px;
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  width: clamp(160px, 26vw, 280px);
+  padding: 8px 8px 12px;
+  border: 0;
+  border-radius: 18px;
+  background: #fff;
+  color: #0a1a3f;
+  font: inherit;
+  cursor: pointer;
+  transition: transform 0.15s;
+}
+
+.card:hover,
+.card:focus-visible {
+  transform: translateY(-4px);
+  outline: 4px solid #ffcf40;
+}
+
+.card canvas {
+  width: 100%;
+  border-radius: 12px;
+}
+
+.card strong { font-size: clamp(15px, 2vw, 21px); }
+
+.card span {
+  padding: 2px 12px;
+  border-radius: 999px;
+  background: #ffe3e6;
+  color: #c1121f;
+  font-size: clamp(12px, 1.5vw, 15px);
+}
 
 h1 {
   margin: 0;
@@ -44,7 +93,7 @@ h1 {
   font-size: clamp(28px, 6vw, 56px);
 }
 
-#msg {
+.msg {
   margin: 0;
   max-width: 32em;
   font-size: clamp(15px, 2.2vw, 22px);
@@ -96,4 +145,14 @@ h1 {
 #start:disabled {
   opacity: 0.6;
   cursor: wait;
+}
+
+#back {
+  border: 0;
+  background: transparent;
+  color: #fff;
+  font: inherit;
+  font-size: clamp(14px, 1.8vw, 18px);
+  text-decoration: underline;
+  cursor: pointer;
 }

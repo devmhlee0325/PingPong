@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>눈덩이 선물 깨기</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main id="stage">
+  <canvas id="game" width="960" height="540"></canvas>
+  <video id="cam" playsinline muted hidden></video>
+  <section id="overlay">
+    <h1 id="title">🎄 눈덩이 선물 깨기</h1>
+    <p id="msg">몸을 좌우로 움직여 지팡이 사탕 막대를 옮기고, 눈덩이를 튕겨 선물 상자를 모두 깨 보세요.</p>
+    <div id="modes">
+      <button data-mode="1" class="on">1인용</button>
+      <button data-mode="2">2인용</button>
+    </div>
+    <button id="start">게임 시작</button>
+  </section>
+</main>
+<script type="module" src="app.js"></script>
+</body>
+</html>

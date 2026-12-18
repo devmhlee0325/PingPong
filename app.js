@@ -44,8 +44,8 @@ function reset() {
       bricks.push({ x: BRICK_LEFT + c * (BRICK_W + GAP), y: BRICK_TOP + r * (BRICK_H + GAP), gift: GIFTS[r] })
   score = 0
   lives = 3
-  // wrist: 따라갈 손목 번호(15 왼손, 16 오른손), hand: 화면에서의 손 위치
-  const player = (x, color, left, right) => ({ x, target: x, color, left, right, wrist: 15, hand: null })
+  // wrist: 따라갈 손목 번호(15 왼손, 16 오른손)
+  const player = (x, color, left, right) => ({ x, target: x, color, left, right, wrist: 15 })
   if (mode === 1) {
     pw = 170
     players = [player(W / 2, RED, 'ArrowLeft', 'ArrowRight')]
@@ -93,7 +93,6 @@ function track(now) {
   if (!model || video.readyState < 2 || video.currentTime === lastVideoTime) return
   lastVideoTime = video.currentTime
   const people = model.detectForVideo(video, now).landmarks
-  for (const p of players) p.hand = null
   heads = []
   if (!people.length) return
   if (people.length >= players.length) lastSeen = now
@@ -103,17 +102,19 @@ function track(now) {
   const sx = x => W / 2 + (0.5 - x) * video.videoWidth * s
   const sy = y => H / 2 + (y - 0.5) * video.videoHeight * s
 
-  // 양쪽 귀(7, 8)로 머리 위치, 크기, 기울기를 구함
+  // 양쪽 귀(7, 8)로 머리 위치, 크기, 기울기를 구하고 코(0) 위치를 함께 기억함
   heads = people.map(lm => {
     const ax = sx(lm[7].x), ay = sy(lm[7].y), bx = sx(lm[8].x), by = sy(lm[8].y)
-    return { x: (ax + bx) / 2, y: (ay + by) / 2, size: Math.hypot(bx - ax, by - ay), tilt: Math.atan2(by - ay, bx - ax) }
+    return {
+      x: (ax + bx) / 2, y: (ay + by) / 2, size: Math.hypot(bx - ax, by - ay), tilt: Math.atan2(by - ay, bx - ax),
+      noseX: sx(lm[0].x), noseY: sy(lm[0].y),
+    }
   })
   const follow = (p, lm) => {
     // 더 높이 든 손을 따라감. 두 손 높이가 비슷할 때 왔다 갔다 하지 않도록 여유를 둠
     const other = p.wrist === 15 ? 16 : 15
     if (lm[other].y < lm[p.wrist].y - 0.08) p.wrist = other
-    p.hand = { x: sx(lm[p.wrist].x), y: sy(lm[p.wrist].y) }
-    p.target = p.hand.x
+    p.target = sx(lm[p.wrist].x)
   }
   const bodyX = lm => sx((lm[11].x + lm[12].x) / 2)
 
@@ -259,31 +260,42 @@ function drawBrick(b) {
   ctx.fillRect(b.x, b.y + BRICK_H / 2 - 2, BRICK_W, 4)
 }
 
-// 머리 위 루돌프 뿔. 귀 사이 거리를 1로 놓고 그림
-function drawAntlers(h) {
+// 머리 위 짧은 루돌프 뿔과 빨간 코. 귀 사이 거리를 1로 놓고 그림
+function drawRudolph(h) {
   ctx.save()
   ctx.translate(h.x, h.y)
   ctx.rotate(h.tilt)
   ctx.scale(h.size, h.size)
   ctx.translate(0, -0.75) // 귀 높이에서 정수리 쪽으로
-  ctx.scale(1.7, 1.7) // 뿔을 머리보다 크게
   ctx.lineCap = 'round'
   ctx.lineJoin = 'round'
-  for (const [color, width] of [['#4a2c12', 0.2], ['#a8703a', 0.12]]) {
+  for (const [color, width] of [['#4a2c12', 0.26], ['#a8703a', 0.17]]) {
     ctx.strokeStyle = color
     ctx.lineWidth = width
     for (const side of [1, -1]) {
       ctx.beginPath()
-      ctx.moveTo(side * 0.25, 0)
-      ctx.quadraticCurveTo(side * 0.3, -0.5, side * 0.6, -0.9) // 큰 가지
-      ctx.moveTo(side * 0.32, -0.38)
-      ctx.lineTo(side * 0.1, -0.65) // 안쪽 가지
-      ctx.moveTo(side * 0.45, -0.68)
-      ctx.lineTo(side * 0.8, -0.72) // 바깥 가지
+      ctx.moveTo(side * 0.28, 0)
+      ctx.quadraticCurveTo(side * 0.3, -0.3, side * 0.48, -0.5) // 큰 가지
+      ctx.moveTo(side * 0.33, -0.3)
+      ctx.lineTo(side * 0.16, -0.46) // 안쪽 가지
       ctx.stroke()
     }
   }
   ctx.restore()
+
+  // 빨간 코와 반짝임
+  const r = h.size * 0.17
+  ctx.fillStyle = RED
+  ctx.strokeStyle = '#8f1d27'
+  ctx.lineWidth = r * 0.2
+  ctx.beginPath()
+  ctx.arc(h.noseX, h.noseY, r, 0, Math.PI * 2)
+  ctx.fill()
+  ctx.stroke()
+  ctx.fillStyle = 'rgba(255,255,255,0.8)'
+  ctx.beginPath()
+  ctx.arc(h.noseX - r * 0.35, h.noseY - r * 0.35, r * 0.28, 0, Math.PI * 2)
+  ctx.fill()
 }
 
 // 지팡이 사탕 무늬 막대
@@ -310,16 +322,6 @@ function drawPaddle(p) {
   ctx.beginPath()
   ctx.roundRect(x, PADDLE_Y, pw, PADDLE_H, 8)
   ctx.stroke()
-
-  // 따라가고 있는 손 표시
-  if (!p.hand) return
-  ctx.fillStyle = 'rgba(255,255,255,0.35)'
-  ctx.strokeStyle = p.color
-  ctx.lineWidth = 4
-  ctx.beginPath()
-  ctx.arc(p.hand.x, p.hand.y, 16, 0, Math.PI * 2)
-  ctx.fill()
-  ctx.stroke()
 }
 
 // 밝은 카메라 영상 위에서도 읽히도록 테두리를 두른 글자
@@ -335,7 +337,7 @@ function label(text, x, y, color = '#fff') {
 function draw(now) {
   drawBackground(now)
   bricks.forEach(drawBrick)
-  heads.forEach(drawAntlers)
+  heads.forEach(drawRudolph)
   players.forEach(drawPaddle)
 
   // 눈덩이 공

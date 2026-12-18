@@ -7,7 +7,7 @@ const PADDLE_H = 16, PADDLE_Y = 500
 const BALL_R = 10, BALL_SPEED = 380
 const COLS = 10, ROWS = 5
 const BRICK_W = 84, BRICK_H = 24, GAP = 8, BRICK_LEFT = 24, BRICK_TOP = 70
-const RED = '#e63946', GREEN = '#2a9d5c', GOLD = '#ffcf40', CREAM = '#f4f1de'
+const RED = '#e63946', GREEN = '#2a9d5c', GOLD = '#ffcf40', CREAM = '#f4f1de', NAVY = '#0a1a3f'
 // 선물 상자 줄마다 [상자 색, 리본 색]
 const GIFTS = [[RED, GOLD], [GREEN, GOLD], [CREAM, RED], [RED, GOLD], [GREEN, GOLD]]
 const BULBS = [RED, GOLD, '#4cc9f0', '#52d681']
@@ -43,7 +43,8 @@ function reset() {
       bricks.push({ x: BRICK_LEFT + c * (BRICK_W + GAP), y: BRICK_TOP + r * (BRICK_H + GAP), gift: GIFTS[r] })
   score = 0
   lives = 3
-  const player = (x, color, left, right) => ({ x, target: x, color, left, right })
+  // wrist: 따라갈 손목 번호(15 왼손, 16 오른손), hand: 화면에서의 손 위치
+  const player = (x, color, left, right) => ({ x, target: x, color, left, right, wrist: 15, hand: null })
   if (mode === 1) {
     pw = 170
     players = [player(W / 2, RED, 'ArrowLeft', 'ArrowRight')]
@@ -86,28 +87,39 @@ async function initCamera() {
   camOn = true
 }
 
-// 양 어깨의 가운데를 몸 위치로 보고 막대 목표 위치를 정함
+// 화면에 보이는 손 위치 바로 아래로 막대가 따라가게 함
 function track(now) {
   if (!model || video.readyState < 2 || video.currentTime === lastVideoTime) return
   lastVideoTime = video.currentTime
-  // 거울처럼 좌우 반전한 몸 위치 (0~1)
-  const xs = model.detectForVideo(video, now).landmarks.map(lm => 1 - (lm[11].x + lm[12].x) / 2)
-  if (!xs.length) return
-  if (xs.length >= players.length) lastSeen = now
-  // 카메라 화면 가운데 60%만 움직여도 막대가 끝에서 끝까지 가도록 함
-  const toTarget = x => pw / 2 + clamp((x - 0.2) / 0.6, 0, 1) * (W - pw)
+  const people = model.detectForVideo(video, now).landmarks
+  for (const p of players) p.hand = null
+  if (!people.length) return
+  if (people.length >= players.length) lastSeen = now
+
+  // 영상 좌표(0~1)를 거울처럼 뒤집힌 화면 좌표로 바꿈 (배경에 그리는 방식과 같음)
+  const s = Math.max(W / video.videoWidth, H / video.videoHeight)
+  const sx = x => W / 2 + (0.5 - x) * video.videoWidth * s
+  const sy = y => H / 2 + (y - 0.5) * video.videoHeight * s
+  const follow = (p, lm) => {
+    // 더 높이 든 손을 따라감. 두 손 높이가 비슷할 때 왔다 갔다 하지 않도록 여유를 둠
+    const other = p.wrist === 15 ? 16 : 15
+    if (lm[other].y < lm[p.wrist].y - 0.08) p.wrist = other
+    p.hand = { x: sx(lm[p.wrist].x), y: sy(lm[p.wrist].y) }
+    p.target = p.hand.x
+  }
+  const bodyX = lm => sx((lm[11].x + lm[12].x) / 2)
+
   if (players.length === 1) {
-    players[0].target = toTarget(xs[0])
-  } else if (xs.length >= 2) {
+    follow(players[0], people[0])
+  } else if (people.length >= 2) {
     // 화면에서 왼쪽에 선 사람이 빨강, 오른쪽이 초록
-    xs.sort((a, b) => a - b)
-    players[0].target = toTarget(xs[0])
-    players[1].target = toTarget(xs[1])
+    people.sort((a, b) => bodyX(a) - bodyX(b))
+    follow(players[0], people[0])
+    follow(players[1], people[1])
   } else {
     // 한 사람만 보이면 가까운 쪽 막대만 움직임
-    const t = toTarget(xs[0])
-    const near = Math.abs(players[0].target - t) <= Math.abs(players[1].target - t) ? players[0] : players[1]
-    near.target = t
+    const x = bodyX(people[0])
+    follow(Math.abs(players[0].target - x) <= Math.abs(players[1].target - x) ? players[0] : players[1], people[0])
   }
 }
 
@@ -182,12 +194,12 @@ function drawBackground(now) {
   ctx.fillStyle = sky
   ctx.fillRect(0, 0, W, H)
 
-  // 카메라 영상을 거울처럼 뒤집어 배경에 흐리게 깔기
+  // 카메라 영상을 거울처럼 뒤집어 배경에 깔기 (글자와 공이 보이도록 살짝만 어둡게)
   if (camOn && video.videoWidth) {
     const s = Math.max(W / video.videoWidth, H / video.videoHeight)
     const vw = video.videoWidth * s, vh = video.videoHeight * s
     ctx.save()
-    ctx.globalAlpha = 0.35
+    ctx.globalAlpha = 0.85
     ctx.translate(W, 0)
     ctx.scale(-1, 1)
     ctx.drawImage(video, (W - vw) / 2, (H - vh) / 2, vw, vh)
@@ -258,6 +270,31 @@ function drawPaddle(p) {
     ctx.fill()
   }
   ctx.restore()
+  ctx.strokeStyle = NAVY
+  ctx.lineWidth = 2
+  ctx.beginPath()
+  ctx.roundRect(x, PADDLE_Y, pw, PADDLE_H, 8)
+  ctx.stroke()
+
+  // 따라가고 있는 손 표시
+  if (!p.hand) return
+  ctx.fillStyle = 'rgba(255,255,255,0.35)'
+  ctx.strokeStyle = p.color
+  ctx.lineWidth = 4
+  ctx.beginPath()
+  ctx.arc(p.hand.x, p.hand.y, 16, 0, Math.PI * 2)
+  ctx.fill()
+  ctx.stroke()
+}
+
+// 밝은 카메라 영상 위에서도 읽히도록 테두리를 두른 글자
+function label(text, x, y, color = '#fff') {
+  ctx.strokeStyle = NAVY
+  ctx.lineWidth = 5
+  ctx.lineJoin = 'round'
+  ctx.strokeText(text, x, y)
+  ctx.fillStyle = color
+  ctx.fillText(text, x, y)
 }
 
 function draw(now) {
@@ -267,27 +304,24 @@ function draw(now) {
 
   // 눈덩이 공
   ctx.fillStyle = '#fff'
+  ctx.strokeStyle = NAVY
+  ctx.lineWidth = 3
   ctx.beginPath()
   ctx.arc(ball.x, ball.y, BALL_R, 0, Math.PI * 2)
   ctx.fill()
-  ctx.strokeStyle = '#bcd7ff'
-  ctx.lineWidth = 3
   ctx.stroke()
 
   ctx.font = 'bold 22px "Malgun Gothic", sans-serif'
   ctx.textBaseline = 'top'
-  ctx.fillStyle = '#fff'
   ctx.textAlign = 'left'
-  ctx.fillText(`점수 ${score}`, 24, 30)
-  ctx.fillStyle = '#ff6b7a'
+  label(`점수 ${score}`, 24, 30)
   ctx.textAlign = 'right'
-  ctx.fillText('❤'.repeat(lives), W - 24, 30)
+  label('❤'.repeat(lives), W - 24, 30, '#ff6b7a')
 
   if (state !== 'play') return
-  ctx.fillStyle = '#fff'
   ctx.textAlign = 'center'
-  if (!camOn) ctx.fillText(mode === 1 ? '카메라 없음 · 키보드 ← → 로 움직여요' : '카메라 없음 · 빨강 A D · 초록 ← →', W / 2, 300)
-  else if (now - lastSeen > 1000) ctx.fillText(mode === 1 ? '카메라 앞에 서 주세요' : '두 사람이 카메라 앞에 나란히 서 주세요', W / 2, 300)
+  if (!camOn) label(mode === 1 ? '카메라 없음 · 키보드 ← → 로 움직여요' : '카메라 없음 · 빨강 A D · 초록 ← →', W / 2, 300)
+  else if (now - lastSeen > 1000) label(mode === 1 ? '카메라 앞에 서 주세요' : '두 사람이 카메라 앞에 나란히 서 주세요', W / 2, 300)
 }
 
 let prev = performance.now()

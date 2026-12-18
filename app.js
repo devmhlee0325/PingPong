@@ -3,13 +3,20 @@ const VISION = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14'
 const MODEL = 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task'
 
 const W = 960, H = 540
-const PADDLE_H = 16, PADDLE_Y = 500
-const BALL_R = 10, BALL_SPEED = 380
-const COLS = 10, ROWS = 5
-const BRICK_W = 84, BRICK_H = 24, GAP = 8, BRICK_LEFT = 24, BRICK_TOP = 70
+const PADDLE_H = 18, PADDLE_Y = 500
+const BALL_R = 10
+const COLS = 10, ROWS = 4
+const BRICK_W = 84, BRICK_H = 34, GAP = 8, BRICK_LEFT = 24, BRICK_TOP = 74
 const RED = '#e63946', GREEN = '#2a9d5c', GOLD = '#ffcf40', CREAM = '#f4f1de', NAVY = '#0a1a3f'
-// 선물 상자 줄마다 [상자 색, 리본 색]
-const GIFTS = [[RED, GOLD], [GREEN, GOLD], [CREAM, RED], [RED, GOLD], [GREEN, GOLD]]
+// 선물 상자 종류: 상자 색과 리본 색
+const GIFTS = [
+  { box: RED, ribbon: GOLD },
+  { box: GREEN, ribbon: GOLD },
+  { box: CREAM, ribbon: RED },
+  { box: '#4d9de0', ribbon: '#ffffff' },
+]
+// 난이도 하·중·상: 공 속도와 막대 길이 비율
+const LEVELS = [{ speed: 380, paddle: 1 }, { speed: 470, paddle: 0.85 }, { speed: 560, paddle: 0.7 }]
 const BULBS = [RED, GOLD, '#4cc9f0', '#52d681']
 
 const canvas = document.getElementById('game')
@@ -19,7 +26,6 @@ const overlay = document.getElementById('overlay')
 const title = document.getElementById('title')
 const msg = document.getElementById('msg')
 const startBtn = document.getElementById('start')
-const modeBtns = document.querySelectorAll('#modes button')
 
 const flakes = Array.from({ length: 70 }, () => ({
   x: Math.random() * W, y: Math.random() * H,
@@ -28,33 +34,85 @@ const flakes = Array.from({ length: 70 }, () => ({
 
 let state = 'menu' // 'menu' | 'play' | 'over'
 let mode = 1 // 인원
+let level = 0 // 난이도 (LEVELS의 순번)
 let model = null, camTried = false, camOn = false
 let lastVideoTime = -1, lastSeen = 0
 let heads = [] // 화면에 보이는 사람들의 머리 (루돌프 뿔을 그릴 자리)
-let bricks, score, lives, players, pw, ball, launchAt
+let bits = [] // 선물이 부서질 때 흩날리는 조각
+let audio // 효과음용 AudioContext (첫 버튼 클릭 때 만듦)
+let bricks, score, lives, players, pw, speed, ball, launchAt
 let server // 공을 띄우는 사람
 const keys = {}
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v))
 
+// 효과음: 음원 파일 없이 소리를 합성함
+function tone(freq, dur, type, vol, delay = 0, slideTo) {
+  if (!audio) return
+  const t = audio.currentTime + delay
+  const osc = audio.createOscillator(), gain = audio.createGain()
+  osc.type = type
+  osc.frequency.setValueAtTime(freq, t)
+  if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, t + dur)
+  gain.gain.setValueAtTime(vol, t)
+  gain.gain.exponentialRampToValueAtTime(0.001, t + dur)
+  osc.connect(gain).connect(audio.destination)
+  osc.start(t)
+  osc.stop(t + dur)
+}
+const sfx = {
+  brick() { tone(988, 0.12, 'triangle', 0.16); tone(1480, 0.2, 'triangle', 0.12, 0.06) }, // 딩동
+  paddle() { tone(260, 0.08, 'square', 0.06) }, // 통
+  miss() { tone(330, 0.45, 'sawtooth', 0.08, 0, 110) }, // 내려가는 소리
+  win() { [523, 659, 784, 1047].forEach((f, i) => tone(f, 0.25, 'triangle', 0.15, i * 0.12)) },
+}
+
 function reset() {
   bricks = []
   for (let r = 0; r < ROWS; r++)
     for (let c = 0; c < COLS; c++)
-      bricks.push({ x: BRICK_LEFT + c * (BRICK_W + GAP), y: BRICK_TOP + r * (BRICK_H + GAP), gift: GIFTS[r] })
+      bricks.push({ x: BRICK_LEFT + c * (BRICK_W + GAP), y: BRICK_TOP + r * (BRICK_H + GAP), gift: GIFTS[(r + c) % GIFTS.length] })
+  bits = []
   score = 0
   lives = 3
+  speed = LEVELS[level].speed
+  pw = (mode === 1 ? 170 : 140) * LEVELS[level].paddle
   // wrist: 따라갈 손목 번호(15 왼손, 16 오른손)
-  const player = (x, color, left, right) => ({ x, target: x, color, left, right, wrist: 15 })
+  const player = (x, color, dark, left, right) => ({ x, target: x, color, dark, left, right, wrist: 15 })
   if (mode === 1) {
-    pw = 170
-    players = [player(W / 2, RED, 'ArrowLeft', 'ArrowRight')]
+    players = [player(W / 2, RED, '#8f1d27', 'ArrowLeft', 'ArrowRight')]
   } else {
-    pw = 140
-    players = [player(W * 0.3, RED, 'KeyA', 'KeyD'), player(W * 0.7, GREEN, 'ArrowLeft', 'ArrowRight')]
+    players = [
+      player(W * 0.3, RED, '#8f1d27', 'KeyA', 'KeyD'),
+      player(W * 0.7, GREEN, '#17603a', 'ArrowLeft', 'ArrowRight'),
+    ]
   }
   server = 0
   resetBall()
+}
+
+// 선물이 부서질 때 상자 색과 리본 색 조각을 사방으로 흩뿌림
+function burst(b) {
+  for (let i = 0; i < 16; i++) {
+    const a = Math.random() * Math.PI * 2, v = 80 + Math.random() * 220
+    bits.push({
+      x: b.x + Math.random() * BRICK_W, y: b.y + Math.random() * BRICK_H,
+      vx: Math.cos(a) * v, vy: Math.sin(a) * v - 120,
+      rot: Math.random() * 6.28, spin: (Math.random() - 0.5) * 14,
+      size: 4 + Math.random() * 6, color: i % 3 ? b.gift.box : b.gift.ribbon, life: 0.7,
+    })
+  }
+}
+
+function updateBits(dt) {
+  for (const p of bits) {
+    p.vy += 700 * dt
+    p.x += p.vx * dt
+    p.y += p.vy * dt
+    p.rot += p.spin * dt
+    p.life -= dt
+  }
+  bits = bits.filter(p => p.life > 0)
 }
 
 // 공을 막대 위에 올려 두고 잠시 뒤 발사
@@ -65,6 +123,7 @@ function resetBall() {
 
 function end(win) {
   state = 'over'
+  if (win) sfx.win()
   title.textContent = win ? '모두 깼어요! 🎉' : '게임 끝'
   msg.textContent = `점수 ${score}점`
   startBtn.textContent = '다시 하기'
@@ -144,8 +203,8 @@ function update(dt, now) {
     ball.x = players[server].x
     if (now >= launchAt) {
       const a = (Math.random() - 0.5) * Math.PI / 3
-      ball.vx = Math.sin(a) * BALL_SPEED
-      ball.vy = -Math.cos(a) * BALL_SPEED
+      ball.vx = Math.sin(a) * speed
+      ball.vy = -Math.cos(a) * speed
       ball.stuck = false
     }
     return
@@ -165,9 +224,10 @@ function update(dt, now) {
       const off = ball.x - p.x
       if (Math.abs(off) > pw / 2 + BALL_R) continue
       const a = clamp(off / (pw / 2), -1, 1) * Math.PI / 3
-      ball.vx = Math.sin(a) * BALL_SPEED
-      ball.vy = -Math.cos(a) * BALL_SPEED
+      ball.vx = Math.sin(a) * speed
+      ball.vy = -Math.cos(a) * speed
       ball.y = PADDLE_Y - BALL_R
+      sfx.paddle()
       break
     }
   }
@@ -175,6 +235,7 @@ function update(dt, now) {
   // 바닥으로 떨어짐: 다음 공은 다른 사람이 띄움
   if (ball.y - BALL_R > H) {
     lives--
+    sfx.miss()
     server = (server + 1) % players.length
     if (lives === 0) end(false)
     else resetBall()
@@ -190,6 +251,8 @@ function update(dt, now) {
     if (Math.abs(dx) > Math.abs(dy)) ball.vx = -ball.vx
     else ball.vy = -ball.vy
     bricks.splice(i, 1)
+    burst(b)
+    sfx.brick()
     score += 10
     if (!bricks.length) end(true)
     break
@@ -249,15 +312,94 @@ function drawBackground(now) {
   ctx.globalAlpha = 1
 }
 
-// 선물 상자 모양 블록
+// 선물 상자 그림을 종류마다 한 번만 그려 두고 블록마다 찍어 냄
+const GIFT_PAD = 9 // 상자 위로 튀어나오는 리본 매듭 자리
+function makeGift({ box, ribbon }) {
+  const c = document.createElement('canvas')
+  c.width = BRICK_W + GIFT_PAD * 2
+  c.height = BRICK_H + GIFT_PAD * 2
+  const g = c.getContext('2d')
+  g.translate(GIFT_PAD, GIFT_PAD)
+  const dark = 'rgba(0,0,0,0.4)'
+
+  // 상자 몸통과 입체감
+  g.save()
+  g.beginPath()
+  g.roundRect(0, 0, BRICK_W, BRICK_H, 7)
+  g.clip()
+  g.fillStyle = box
+  g.fillRect(0, 0, BRICK_W, BRICK_H)
+  // 물방울 무늬
+  g.fillStyle = 'rgba(255,255,255,0.28)'
+  for (let y = 16; y < BRICK_H; y += 10)
+    for (let x = (y % 20 ? 6 : 12); x < BRICK_W; x += 12) {
+      g.beginPath()
+      g.arc(x, y, 1.8, 0, Math.PI * 2)
+      g.fill()
+    }
+  const shade = g.createLinearGradient(0, 0, 0, BRICK_H)
+  shade.addColorStop(0, 'rgba(255,255,255,0.35)')
+  shade.addColorStop(0.45, 'rgba(255,255,255,0)')
+  shade.addColorStop(1, 'rgba(0,0,0,0.22)')
+  g.fillStyle = shade
+  g.fillRect(0, 0, BRICK_W, BRICK_H)
+  // 뚜껑
+  g.fillStyle = 'rgba(255,255,255,0.18)'
+  g.fillRect(0, 0, BRICK_W, 10)
+  g.fillStyle = 'rgba(0,0,0,0.22)'
+  g.fillRect(0, 10, BRICK_W, 1.5)
+  // 세로 리본
+  g.fillStyle = ribbon
+  g.fillRect(BRICK_W / 2 - 7, 0, 14, BRICK_H)
+  g.fillStyle = 'rgba(255,255,255,0.4)'
+  g.fillRect(BRICK_W / 2 - 7, 0, 3, BRICK_H)
+  g.fillStyle = 'rgba(0,0,0,0.15)'
+  g.fillRect(BRICK_W / 2 + 4, 0, 3, BRICK_H)
+  g.restore()
+  g.strokeStyle = dark
+  g.lineWidth = 1.5
+  g.beginPath()
+  g.roundRect(0, 0, BRICK_W, BRICK_H, 7)
+  g.stroke()
+
+  // 리본 매듭: 양쪽 고리와 가운데 매듭
+  g.fillStyle = ribbon
+  g.lineWidth = 1.2
+  for (const side of [-1, 1]) {
+    g.beginPath()
+    g.ellipse(BRICK_W / 2 + side * 10, -1, 10, 6, side * 0.45, 0, Math.PI * 2)
+    g.fill()
+    g.stroke()
+    g.save()
+    g.fillStyle = 'rgba(0,0,0,0.22)'
+    g.beginPath()
+    g.ellipse(BRICK_W / 2 + side * 10, -1, 5, 2.5, side * 0.45, 0, Math.PI * 2)
+    g.fill()
+    g.restore()
+  }
+  g.beginPath()
+  g.arc(BRICK_W / 2, 1, 4.5, 0, Math.PI * 2)
+  g.fill()
+  g.stroke()
+  return c
+}
+for (const gift of GIFTS) gift.sprite = makeGift(gift)
+
 function drawBrick(b) {
-  ctx.fillStyle = b.gift[0]
-  ctx.beginPath()
-  ctx.roundRect(b.x, b.y, BRICK_W, BRICK_H, 5)
-  ctx.fill()
-  ctx.fillStyle = b.gift[1]
-  ctx.fillRect(b.x + BRICK_W / 2 - 5, b.y, 10, BRICK_H)
-  ctx.fillRect(b.x, b.y + BRICK_H / 2 - 2, BRICK_W, 4)
+  ctx.drawImage(b.gift.sprite, b.x - GIFT_PAD, b.y - GIFT_PAD)
+}
+
+// 부서진 선물 조각: 돌면서 떨어지다 사라짐
+function drawBits() {
+  for (const p of bits) {
+    ctx.save()
+    ctx.globalAlpha = Math.min(1, p.life / 0.3)
+    ctx.translate(p.x, p.y)
+    ctx.rotate(p.rot)
+    ctx.fillStyle = p.color
+    ctx.fillRect(-p.size / 2, -p.size / 2, p.size, p.size * 0.6)
+    ctx.restore()
+  }
 }
 
 // 머리 위 짧은 루돌프 뿔과 빨간 코. 귀 사이 거리를 1로 놓고 그림
@@ -298,29 +440,46 @@ function drawRudolph(h) {
   ctx.fill()
 }
 
-// 지팡이 사탕 무늬 막대
+// 윤기 나는 지팡이 사탕 막대
 function drawPaddle(p) {
-  const x = p.x - pw / 2
+  const x = p.x - pw / 2, y = PADDLE_Y, r = PADDLE_H / 2
+  const pill = () => { ctx.beginPath(); ctx.roundRect(x, y, pw, PADDLE_H, r) }
+
+  // 그림자와 흰 바탕
   ctx.save()
-  ctx.beginPath()
-  ctx.roundRect(x, PADDLE_Y, pw, PADDLE_H, 8)
-  ctx.clip()
+  ctx.shadowColor = 'rgba(0,0,0,0.4)'
+  ctx.shadowBlur = 8
+  ctx.shadowOffsetY = 3
   ctx.fillStyle = '#fff'
-  ctx.fillRect(x, PADDLE_Y, pw, PADDLE_H)
+  pill()
+  ctx.fill()
+  ctx.restore()
+
+  ctx.save()
+  pill()
+  ctx.clip()
+  // 사선 줄무늬
   ctx.fillStyle = p.color
-  for (let s = x - PADDLE_H; s < x + pw; s += 24) {
+  for (let s = x - PADDLE_H; s < x + pw; s += 26) {
     ctx.beginPath()
-    ctx.moveTo(s, PADDLE_Y + PADDLE_H)
-    ctx.lineTo(s + PADDLE_H, PADDLE_Y)
-    ctx.lineTo(s + PADDLE_H + 10, PADDLE_Y)
-    ctx.lineTo(s + 10, PADDLE_Y + PADDLE_H)
+    ctx.moveTo(s, y + PADDLE_H)
+    ctx.lineTo(s + PADDLE_H, y)
+    ctx.lineTo(s + PADDLE_H + 12, y)
+    ctx.lineTo(s + 12, y + PADDLE_H)
     ctx.fill()
   }
+  // 위쪽 윤기와 아래쪽 그늘
+  const gloss = ctx.createLinearGradient(0, y, 0, y + PADDLE_H)
+  gloss.addColorStop(0, 'rgba(255,255,255,0.75)')
+  gloss.addColorStop(0.45, 'rgba(255,255,255,0)')
+  gloss.addColorStop(1, 'rgba(0,0,0,0.25)')
+  ctx.fillStyle = gloss
+  ctx.fillRect(x, y, pw, PADDLE_H)
   ctx.restore()
-  ctx.strokeStyle = NAVY
+
+  ctx.strokeStyle = p.dark
   ctx.lineWidth = 2
-  ctx.beginPath()
-  ctx.roundRect(x, PADDLE_Y, pw, PADDLE_H, 8)
+  pill()
   ctx.stroke()
 }
 
@@ -337,6 +496,7 @@ function label(text, x, y, color = '#fff') {
 function draw(now) {
   drawBackground(now)
   bricks.forEach(drawBrick)
+  drawBits()
   heads.forEach(drawRudolph)
   players.forEach(drawPaddle)
 
@@ -370,18 +530,26 @@ function frame(now) {
     track(now)
     update(dt, now)
   }
+  updateBits(dt)
   draw(now)
   requestAnimationFrame(frame)
 }
 
-modeBtns.forEach(btn => {
-  btn.onclick = () => {
-    mode = Number(btn.dataset.mode)
-    modeBtns.forEach(b => b.classList.toggle('on', b === btn))
-  }
-})
+// 시작 화면의 선택 버튼 묶음 (인원, 난이도)
+function choices(id, set) {
+  const btns = document.querySelectorAll(`#${id} button`)
+  btns.forEach(btn => {
+    btn.onclick = () => {
+      set(Number(btn.dataset.value))
+      btns.forEach(b => b.classList.toggle('on', b === btn))
+    }
+  })
+}
+choices('modes', v => { mode = v })
+choices('levels', v => { level = v })
 
 startBtn.onclick = async () => {
+  audio ??= new AudioContext() // 소리는 사용자가 버튼을 누른 뒤에만 낼 수 있음
   if (!camTried) {
     camTried = true
     startBtn.disabled = true

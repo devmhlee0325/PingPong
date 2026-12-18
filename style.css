@@ -52,12 +52,19 @@ h1 {
   word-break: keep-all;
 }
 
-#modes {
+.choices {
   display: flex;
+  align-items: center;
   gap: 8px;
 }
 
-#modes button {
+.choices span {
+  width: 4em;
+  font-size: clamp(15px, 2vw, 20px);
+  text-align: right;
+}
+
+.choices button {
   padding: 8px 24px;
   border: 2px solid #fff;
   border-radius: 999px;
@@ -68,7 +75,7 @@ h1 {
   cursor: pointer;
 }
 
-#modes button.on {
+.choices button.on {
   background: #fff;
   color: #0a1a3f;
   font-weight: 700;
